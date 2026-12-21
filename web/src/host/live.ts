@@ -50,7 +50,7 @@ function finiteTriple(v: unknown): [number, number, number] {
   const out = v as unknown[];
   const nums: number[] = [];
   for (const n of out) {
-    if (typeof n !== "number" || !Number.isFinite(n) || Math.abs(n) > 65536) {
+    if (typeof n !== "number" || !Number.isFinite(n) || Math.abs(n) > 262144) {
       throw new LiveValidationError("coordinate out of range");
     }
     nums.push(n);

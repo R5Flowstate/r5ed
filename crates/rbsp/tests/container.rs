@@ -165,3 +165,42 @@ fn read_dir_map_returns_every_partition() {
         }
     }
 }
+
+#[test]
+fn retarget_client_stamps_header_and_sprp_only() {
+    let mut gl = Vec::new();
+    gl.extend_from_slice(&1i32.to_le_bytes());
+    gl.extend_from_slice(b"prps");
+    gl.extend_from_slice(&0u16.to_le_bytes());
+    gl.extend_from_slice(&0x33u16.to_le_bytes());
+    gl.extend_from_slice(&20i32.to_le_bytes());
+    gl.extend_from_slice(&0i32.to_le_bytes());
+    let mut bsp = Bsp::new(51, 1, 30);
+    bsp.set_lump(rbsp::ids::GAME_LUMP, gl.clone());
+    bsp.set_lump(rbsp::ids::LIGHTMAP_HEADERS, vec![1, 0, 0, 0, 0, 4, 0, 4]);
+
+    bsp.retarget_client(rbsp::ClientTarget::S30).unwrap();
+    assert_eq!(bsp.version(), 52);
+    let out = bsp.lump(rbsp::ids::GAME_LUMP).to_vec();
+    assert_eq!(&out[10..12], &0x34u16.to_le_bytes());
+    assert_eq!(out[..10], gl[..10]);
+    assert_eq!(out[12..], gl[12..]);
+
+    bsp.retarget_client(rbsp::ClientTarget::S21).unwrap();
+    assert_eq!(bsp.version(), 51);
+    assert_eq!(bsp.lump(rbsp::ids::GAME_LUMP), gl.as_slice());
+}
+
+#[test]
+fn retarget_to_s21_refuses_s30_only_data() {
+    let mut bsp = Bsp::new(52, 1, 30);
+    bsp.set_lump(0x19, vec![0u8; 72]);
+    assert!(bsp.retarget_client(rbsp::ClientTarget::S21).is_err());
+
+    let mut bsp = Bsp::new(52, 1, 30);
+    bsp.set_lump(rbsp::ids::LIGHTMAP_HEADERS, vec![11, 8, 0, 0, 0, 4, 0, 4]);
+    assert!(bsp.retarget_client(rbsp::ClientTarget::S21).is_err());
+
+    let mut dedi = Bsp::new(47, 0, 0);
+    assert!(dedi.retarget_client(rbsp::ClientTarget::S30).is_err());
+}

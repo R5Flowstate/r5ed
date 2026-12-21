@@ -160,6 +160,10 @@ impl BakedPage {
     }
 }
 
+fn luminance(c: Vec3) -> f32 {
+    c.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(0.0)
+}
+
 fn quantise(v: f32) -> u8 {
     if !v.is_finite() {
         return 0;
@@ -910,7 +914,7 @@ pub fn indirect(
     let mut rng = Rng::new(ctx.seed ^ position_hash(position));
     let mut acc = Vec3::ZERO;
     for _ in 0..rays {
-        acc += path_radiance(ctx, position, n, bounces, false, &mut rng);
+        acc += path_radiance(ctx, position, n, bounces, ctx.settings.sky_in_lightmap, &mut rng);
     }
     direct.mul_add(albedo, albedo * acc / rays as f32)
 }
@@ -1009,22 +1013,48 @@ pub fn shade_chart(
         // Image 0 is bounce light and the baked local lights only. The client
         // adds the direct sun from image 1's alpha and the direct sky from
         // image 1's vector times the sky ambient light, so neither is baked here.
+        // With `sky_in_lightmap` image 0 also carries the open sky and image 1
+        // is the light-weighted incoming direction, pulled weakly toward the
+        // normal by the sky.
+        let legacy = scene.settings.sky_in_lightmap;
         let mut light = Vec3::ZERO;
         let mut sun = 0.0f32;
+        let mut dir_sum = Vec3::ZERO;
+        let mut weight = 0.0f32;
         for l in ctx.lights_at(t.position) {
             let s = ctx.direct(l, t.position, t.normal, f32::MAX);
-            if l.kind == rir::LightType::Sun {
+            let to_light = if l.kind == rir::LightType::Sun {
                 sun = sun.max(s.sun_visibility);
+                -l.direction.normalize_or_zero()
             } else {
                 light += s.colour;
-            }
+                (l.position - t.position).normalize_or_zero()
+            };
+            let w = luminance(s.colour);
+            dir_sum += to_light * w;
+            weight += w;
         }
-        if rays > 0 && scene.settings.bounces > 0 {
-            light += indirect(ctx, t.position, t.normal, Vec3::ONE, Vec3::ZERO, rays, scene.settings.bounces);
-        }
+        let ambient = if rays > 0 && scene.settings.bounces > 0 {
+            indirect(ctx, t.position, t.normal, Vec3::ONE, Vec3::ZERO, rays, scene.settings.bounces)
+        } else if legacy {
+            let open = if mode == crate::BakeMode::None { 1.0 } else { sky_visibility(ctx.bvh, t.position, t.normal, ao_rays) };
+            sky_light(&scene.settings, t.normal, open)
+        } else {
+            Vec3::ZERO
+        };
+        light += ambient;
         let light = light.clamp(Vec3::ZERO, Vec3::splat(RGBM_MAX));
         let sun_term = if mode == crate::BakeMode::None { 1.0 } else { sun };
-        let dir = if mode == crate::BakeMode::None { n } else { sky_vector(ctx.bvh, t.position, n, rays.max(ao_rays), ctx.seed) };
+        let dir = if legacy {
+            let w = luminance(ambient);
+            dir_sum += (n + Vec3::Z).normalize_or_zero() * 0.35 * w;
+            weight += w;
+            if weight > 0.0 { dir_sum / weight } else { Vec3::ZERO }
+        } else if mode == crate::BakeMode::None {
+            n
+        } else {
+            sky_vector(ctx.bvh, t.position, n, rays.max(ao_rays), ctx.seed)
+        };
         Some((px, py, px + py * pw, light, sun_term, dir, t.position, t.normal))
     };
     #[cfg(feature = "parallel")]

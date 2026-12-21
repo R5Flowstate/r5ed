@@ -470,7 +470,7 @@ impl Install {
     }
 
     /// Whether the client can resolve an asset without the map's own archive:
-    /// true when a pak other than a map's own (`mp_rr_*`) carries it. The index
+    /// true when a pak other than a map's own carries it. The index
     /// covers the common and lobby paks and the maps; an asset it has never
     /// seen lives in the core paks it does not list.
     pub fn is_resident(&self, guid: u64) -> bool {
@@ -478,7 +478,7 @@ impl Install {
         if rows.peek().is_none() {
             return true;
         }
-        rows.any(|r| !r.pak.starts_with("mp_rr_"))
+        rows.any(|r| !is_map_pak(&r.pak))
     }
 
     /// Whether a pak the client always has loaded carries an asset. The lobby
@@ -1211,4 +1211,10 @@ mod tests {
         assert!(src_pak_tables(&dir.join("x_src.json")).is_err(), "a named material without its json is an error");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A map's own pak, loaded only with that map: retail `mp_rr_*`, mod maps (`mp_<namespace>__*`) and test
+/// maps alike. The lobby pak is the exception every match keeps.
+pub fn is_map_pak(pak: &str) -> bool {
+    pak.starts_with("mp_") && !pak.starts_with("mp_lobby")
 }

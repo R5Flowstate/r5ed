@@ -71,6 +71,7 @@ fn settings() -> BakeSettings {
         ambient_occlusion: true,
         probe_spacing: 192.0,
         cubemap_spacing: 1024.0,
+        sky_in_lightmap: false,
     }
 }
 

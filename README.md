@@ -1,11 +1,11 @@
 # r5ed
 
-A map editor and rBSP compiler for R5Flowstate (Apex Legends S21 bridge). One Rust core is built three
+A map editor and rBSP compiler for R5Flowstate (Apex Legends S21 and S30). One Rust core is built three
 ways: `wasm32` for the browser editor, native inside the editor host, and native
 as the headless CLI. All three produce byte-identical maps.
 
-**Porting a map?** Start at [AGENTS.md](AGENTS.md): setup, the one-command routes (Source/CS:GO
-maps, models as maps) and the rules. Written for people and for AI agents.
+**Porting a map?** Start at [AGENTS.md](AGENTS.md): setup, import routes and
+the rules. Written for people and for AI agents.
 
 Units are Source inches, Z up, right-handed. Angles in `.ent` files are
 `pitch yaw roll` degrees.
@@ -65,33 +65,6 @@ sculpted and splat-painted; entities are placed by class from the schema. The
 viewport draws brushes, authored meshes, terrain and prop bounds, and the light
 preview shows the per-object lightmap the viewport bake produced.
 
-## Smoke test
-
-`scripts/smoke.sh` builds the wasm core, the web bundle, the host and the CLI,
-starts the host against a throwaway config, and walks every editor feature in a
-real Chromium: the top bar, every object kind, the inspector for each, brush
-operations, the vertex/edge/face/clip/voxel/sculpt/paint tools, the gizmo,
-dialogs, shortcuts, save/open, the asset browser and the build jobs. It prints
-one line per step and exits nonzero if any step fails or logs a console error.
-
-```
-scripts/smoke.sh                 # build everything, then run
-scripts/smoke.sh --no-build      # reuse the last build
-scripts/smoke.sh -- --only brush # run the steps whose name contains "brush"
-scripts/smoke.sh --keep          # leave the host running afterwards
-```
-
-No game install is needed: the config points at an empty game root, so the
-asset tool is never run and a stub stands in for it. Screenshots of failed
-steps land in `target/smoke/out`. It needs Node, Xvfb and a Chromium
-(`R5ED_CHROMIUM`, `/opt/pw-browsers/chromium` by default).
-
-Headless Chromium loses the WebGPU device on the first `getCurrentTexture()`,
-so the browser runs headed under Xvfb with Vulkan on SwiftShader. SwiftShader
-drops a line segment with an end behind the camera instead of clipping it, so
-the perspective grid only draws its far edge there; a hardware GPU draws it
-whole.
-
 ## The CLI
 
 `r5ed-compile` authors, compiles and packages projects from a shell. Every verb
@@ -116,6 +89,8 @@ them. Exit status is nonzero on failure with the reason on stderr.
 | `register <project> [--out <dir>]` | writes the launcher and playlist registration |
 | `import-map <stem> <project> [--from <path>] [--force]` | imports a map the install carries as a project |
 | `import-tf2 <bsp> <project> [--stem <stem>] [--vmt-dir <d>] [--material-dir <d>]` | imports a Titanfall 2 v37 map as a project |
+| `retarget <map> --to s21\|s30 [--out <dir>]` | restamps a compiled client map (v51 / v52), in place or into `--out` |
+| `s30-cubemaps <texture> --out <dir>` | writes the S30 per-cubemap data and `cubemaps.json` from a baked cubemap array |
 | `list`, `show <id>`, `remove <id...>` | inspect and edit objects |
 | `validate <project>` | checks the document and every entity against the schema |
 | `materials`, `classes`, `schema` | print the dev material set, the class names, and the schema path and digest |
@@ -176,8 +151,8 @@ the same heightfield and write back through a project file.
 
 These are the engine's, not the editor's, and the compiler enforces them:
 
-- The client map is rBSP v51 and the dedicated-server map is v47. A map is never
-  one target.
+- The client map is rBSP v51 (S21) or v52 (S30); `retarget` stamps a compiled
+  map either way. The dedicated-server map is v47. A map is never one target.
 - A client map ships in two wrap archives, `_client_perm` and `_client_temp`,
   split by lump: geometry in one, entities, visibility, cubemaps and the game
   lump in the other, with the mesh table and its bounds in both. A lump in

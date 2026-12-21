@@ -1008,6 +1008,12 @@ fn check_lighting<'a>(get: &dyn Fn(u16) -> Option<&'a Lump>, out: &mut Issues) {
         Some(Lump::Cubemap(c)) => c.len(),
         _ => 0,
     };
+    if cubemaps > 64 {
+        out.push(Issue::error(
+            Some(ids::CUBEMAPS),
+            format!("{cubemaps} cubemaps; the S30 client holds at most 64 and overruns its stack past that"),
+        ));
+    }
     if cubemaps > 0 {
         match get(ids::CUBEMAPS_AMBIENT_RCP) {
             Some(Lump::CubemapAmbient(a)) if a.len() != cubemaps => out.push(Issue::error(

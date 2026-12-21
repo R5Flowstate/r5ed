@@ -535,6 +535,7 @@ pub fn run(args: &Args) -> Result<Value> {
             // one cell over the whole world.
             probe_spacing: 1.0e7,
             cubemap_spacing: 0.0,
+            sky_in_lightmap: false,
         },
         world_mins,
         world_maxs,

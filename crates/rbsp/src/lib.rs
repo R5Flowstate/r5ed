@@ -1,5 +1,5 @@
 //! rBSP container and lump codecs for Respawn map versions 37 (Titanfall 2),
-//! 47 (Apex dedicated server) and 51 (Apex client).
+//! 47 (Apex dedicated server) and 51/52 (Apex S21/S30 client).
 
 pub mod container;
 pub mod ids;
@@ -32,6 +32,39 @@ pub enum Error {
     Stride { id: u16, size: usize, stride: usize },
     #[error("lump {id:#04x}: {msg}")]
     Invalid { id: u16, msg: String },
+}
+
+/// The client engine a v51-family map is written for. Both read the same
+/// records; they differ in the header version and the static prop block's
+/// game-lump version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ClientTarget {
+    S21,
+    S30,
+}
+
+impl ClientTarget {
+    pub fn header_version(self) -> u16 {
+        match self {
+            Self::S21 => 51,
+            Self::S30 => 52,
+        }
+    }
+
+    pub fn sprp_version(self) -> u16 {
+        match self {
+            Self::S21 => 0x33,
+            Self::S30 => 0x34,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "s21" | "51" | "v51" => Some(Self::S21),
+            "s30" | "52" | "v52" => Some(Self::S30),
+            _ => None,
+        }
+    }
 }
 
 /// Map version families the codecs understand.

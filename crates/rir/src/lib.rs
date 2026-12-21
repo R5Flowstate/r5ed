@@ -201,6 +201,10 @@ pub struct BakeSettings {
     pub ambient_occlusion: bool,
     pub probe_spacing: f32,
     pub cubemap_spacing: f32,
+    /// Bake the open sky into image 0 and steer image 1 by the lights, instead of
+    /// leaving the sky to image 1's vector.
+    #[serde(default)]
+    pub sky_in_lightmap: bool,
 }
 
 /// Everything the baker reads. Surfaces are already in world space.

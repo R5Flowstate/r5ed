@@ -415,6 +415,13 @@ fn minimal_products(scene: &rir::BakeScene, bvh: &Bvh) -> Result<(Probes, Csm, C
     // are kept as they are: culling one would renumber every prop's cubemap
     // slot behind it.
     let mut positions: Vec<Vec3> = scene.cubemap_points.iter().copied().filter(|p| p.is_finite()).collect();
+    if positions.len() > cubemap::MAX_CUBEMAPS {
+        return Err(Error::lighting(format!(
+            "{} placed cubemaps; a map carries at most {}",
+            positions.len(),
+            cubemap::MAX_CUBEMAPS
+        )));
+    }
     if positions.is_empty() {
         positions.push(if open(centre) { centre } else { scene.world_mins + Vec3::splat(1.0) });
     }

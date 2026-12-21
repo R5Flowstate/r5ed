@@ -16,8 +16,8 @@ use crate::error::{ApiError, Result};
 pub const DEFAULT_PORT: u16 = 37019;
 /// The token file, relative to the game root.
 pub const TOKEN_REL: &str = "platform/agentlink.token";
-/// The largest coordinate or angle the editor will send.
-pub const LIMIT: f32 = 65536.0;
+/// The largest coordinate or angle the editor will send: the bridge world range.
+pub const LIMIT: f32 = 262144.0;
 /// The model path grammar, as a prefix and an extension.
 pub const MODEL_PREFIX: &str = "mdl/";
 pub const MODEL_EXT: &str = ".rmdl";
@@ -278,10 +278,10 @@ mod tests {
 
     #[test]
     fn numbers_must_be_finite_and_in_range() {
-        assert!(vec3([0.0, -1.5, 65536.0]).is_ok());
+        assert!(vec3([0.0, -1.5, 262144.0]).is_ok());
         assert!(vec3([f32::NAN, 0.0, 0.0]).is_err());
         assert!(vec3([f32::INFINITY, 0.0, 0.0]).is_err());
-        assert!(vec3([65537.0, 0.0, 0.0]).is_err());
+        assert!(vec3([262145.0, 0.0, 0.0]).is_err());
         assert!(scale(1.0).is_ok());
         assert!(scale(0.0).is_err());
         assert!(scale(-1.0).is_err());

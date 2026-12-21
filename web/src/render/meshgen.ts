@@ -150,7 +150,7 @@ export const MESH_SHAPES: readonly MeshShapeEntry[] = [
     label: "Loft",
     fields: [
       { name: "section", label: "section u,v u,v", kind: "points2", min: -4096, max: 4096, step: 4, required: true },
-      { name: "path", label: "path x,y,z x,y,z", kind: "points3", min: -65536, max: 65536, step: 16, required: true },
+      { name: "path", label: "path x,y,z x,y,z", kind: "points3", min: -262144, max: 262144, step: 16, required: true },
       { name: "closed_section", label: "closed section", kind: "boolean", min: 0, max: 1, step: 1 },
     ],
   },
@@ -158,7 +158,7 @@ export const MESH_SHAPES: readonly MeshShapeEntry[] = [
     id: "raw",
     label: "Raw triangles",
     fields: [
-      { name: "positions", label: "positions x,y,z x,y,z", kind: "points3", min: -65536, max: 65536, step: 8, required: true },
+      { name: "positions", label: "positions x,y,z x,y,z", kind: "points3", min: -262144, max: 262144, step: 8, required: true },
       { name: "indices", label: "indices 0 1 2", kind: "numbers", min: 0, max: 4_000_000, step: 1, required: true },
     ],
   },

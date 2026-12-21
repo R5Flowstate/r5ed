@@ -204,7 +204,7 @@ const ENTITY_SCHEMA_JSON: &str = include_str!("../../../schema/entities.json");
 /// How far the sky portals stand out from the world's bounds.
 const SKY_PORTAL_PAD: f32 = 16384.0;
 /// The coordinate range a shipped map stays inside.
-const WORLD_EXTENT: f32 = 65535.0;
+const WORLD_EXTENT: f32 = 262143.0;
 
 /// Reads the project's schema, falling back to the bundled one.
 pub fn load_schema(fs: &dyn ProjectFs) -> Result<EntitySchema, Error> {
@@ -1719,6 +1719,7 @@ fn bake_scene(doc: &MapDoc, surfaces: &[RenderSurface], props: &[props::PropSour
             sky_color: Vec3::from_array(b.sky_color),
             sky_intensity: b.sky_intensity,
             ambient_occlusion: b.ambient_occlusion,
+            sky_in_lightmap: b.sky_in_lightmap,
             probe_spacing: b.probe_spacing as f32,
             cubemap_spacing: b.cubemap_spacing as f32,
         },

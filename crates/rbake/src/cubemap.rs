@@ -8,7 +8,7 @@
 
 use glam::Vec3;
 
-use crate::bc6::{bc6h_level_bytes, encode_bc6h_face};
+use crate::bc6::{bc6h_level_bytes, decode_bc6h_block, encode_bc6h_face};
 use crate::bvh::{Bvh, Ray};
 use crate::codec::CubemapRecord;
 use crate::error::{Error, Result};
@@ -18,6 +18,9 @@ use crate::light::{sky_light, DirectContext, Rng};
 pub const DEFAULT_CUBEMAP_SIZE: u32 = 32;
 /// The ambient scale 0x2B carries for a baked cubemap.
 pub const DEFAULT_AMBIENT_SCALE: f32 = 1.0;
+/// The most cubemaps a map may carry: the S30 client loads them into fixed
+/// 64-entry arrays on its stack, and one more overwrites its return address.
+pub const MAX_CUBEMAPS: usize = 64;
 
 /// The six face directions, in the order the texture's slices are stored.
 pub fn face_directions() -> [Vec3; 6] {
@@ -108,8 +111,8 @@ pub fn place_cubemaps(
 ) -> Result<Vec<Vec3>> {
     let step = if spacing.is_finite() && spacing > 0.0 { spacing } else { 1024.0 };
     let size = (world_maxs - world_mins).max(Vec3::ZERO);
-    let cells = |len: f32| ((len / step).ceil().clamp(1.0, 1024.0)) as usize;
-    let (nx, ny) = (cells(size.x), cells(size.y));
+    let cells = |len: f32, step: f32| ((len / step).ceil().clamp(1.0, 1024.0)) as usize;
+    let (nx, ny) = (cells(size.x, step), cells(size.y, step));
     if nx * ny * FLOORS_PER_COLUMN > 1_000_000 {
         return Err(Error::lighting(format!(
             "a cubemap every {step} units over the world bounds needs {} columns; raise cubemap_spacing",
@@ -122,20 +125,38 @@ pub fn place_cubemaps(
     // geometry, and on a world of open shells (an imported mesh map) it called
     // 3 of CyberPark's 7 original reflection captures solid and dropped them.
     let mut out: Vec<Vec3> = extra.iter().copied().filter(|p| p.is_finite()).collect();
+    if out.len() > MAX_CUBEMAPS {
+        return Err(Error::lighting(format!(
+            "{} placed cubemaps; a map carries at most {MAX_CUBEMAPS}",
+            out.len()
+        )));
+    }
     // Designer points win; otherwise one cubemap stands above each floor of
-    // each column, so a surface reflects the space a player sees it from.
+    // each column, so a surface reflects the space a player sees it from. A
+    // grid that yields more than the cap is coarsened until it fits.
     if out.is_empty() {
-        for iy in 0..ny {
-            for ix in 0..nx {
-                let x = world_mins.x + (ix as f32 + 0.5) * size.x / nx as f32;
-                let y = world_mins.y + (iy as f32 + 0.5) * size.y / ny as f32;
-                for z in floors(x, y).into_iter().take(FLOORS_PER_COLUMN) {
-                    let p = Vec3::new(x, y, (z + CUBEMAP_EYE_HEIGHT).min(world_maxs.z));
-                    if open(p) {
-                        out.push(p);
+        let mut step = step;
+        loop {
+            let (nx, ny) = (cells(size.x, step), cells(size.y, step));
+            let mut grid = Vec::new();
+            for iy in 0..ny {
+                for ix in 0..nx {
+                    let x = world_mins.x + (ix as f32 + 0.5) * size.x / nx as f32;
+                    let y = world_mins.y + (iy as f32 + 0.5) * size.y / ny as f32;
+                    for z in floors(x, y).into_iter().take(FLOORS_PER_COLUMN) {
+                        let p = Vec3::new(x, y, (z + CUBEMAP_EYE_HEIGHT).min(world_maxs.z));
+                        if open(p) {
+                            grid.push(p);
+                        }
                     }
                 }
             }
+            if grid.len() <= MAX_CUBEMAPS || (nx == 1 && ny == 1) {
+                grid.truncate(MAX_CUBEMAPS);
+                out = grid;
+                break;
+            }
+            step *= 1.25;
         }
     }
     if out.is_empty() {
@@ -242,6 +263,11 @@ pub struct CubemapTexture {
 }
 
 const DXGI_FORMAT_BC6H_UF16: u32 = 95;
+const DXGI_FORMAT_R16G16B16A16_FLOAT: u32 = 10;
+const DXGI_FORMAT_R32G32B32A32_FLOAT: u32 = 2;
+/// Read bounds for a cubemap texture taken from a pak: the face edge and the mip count.
+const MAX_DECODE_EDGE: u32 = 4096;
+const MAX_DECODE_MIPS: u32 = 16;
 /// The 4-byte magic, the 124-byte DDS header and the 20-byte DX10 extension.
 const DDS_HEADER_SIZE: usize = 148;
 
@@ -434,6 +460,150 @@ fn prefilter_chain(m: &BakedCubemap, mips: u32) -> Result<Vec<Vec<Vec<Vec3>>>> {
     Ok(chain)
 }
 
+/// The face edge of an S30 per-cubemap asset; the retail maps all ship 256.
+pub const S30_CUBE_SIZE: u32 = 256;
+
+/// One S30 `cube` asset's data: BC6H_UF16 blocks mip-major (the six faces of
+/// the 256 level, then the six of 128, down to 1x1) and the mean luminance of
+/// the 1x1 level, which the asset header carries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct S30Cube {
+    pub size: u32,
+    pub mips: u32,
+    pub payload: Vec<u8>,
+    pub mean_luminance: f32,
+}
+
+/// Rec. 709 luminance.
+fn luminance(c: Vec3) -> f32 {
+    0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
+}
+
+/// Encodes one cubemap as an S30 `cube` payload, resampled to [`S30_CUBE_SIZE`].
+pub fn build_s30_cube(m: &BakedCubemap) -> Result<S30Cube> {
+    if m.faces.len() != 6 || m.size == 0 {
+        return Err(Error::lighting("an S30 cubemap needs six faces"));
+    }
+    let size = S30_CUBE_SIZE;
+    let src = if m.size == size { m.clone() } else { resized(m, size) };
+    let mips = CubemapTexture::mip_count(size, size);
+    let chain = prefilter_chain(&src, mips)?;
+    let mut payload = Vec::new();
+    for (level, faces) in chain.iter().enumerate() {
+        let (w, h) = level_size(size, mips, level as u32);
+        for face in faces {
+            payload.extend_from_slice(&encode_bc6h_face(face, w, h)?);
+        }
+    }
+    let last = chain.last().ok_or_else(|| Error::lighting("an empty mip chain"))?;
+    let texels: Vec<f32> = last.iter().flat_map(|f| f.iter().map(|&c| luminance(c))).collect();
+    let mean_luminance = texels.iter().sum::<f32>() / texels.len().max(1) as f32;
+    Ok(S30Cube { size, mips, payload, mean_luminance })
+}
+
+fn half_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = (h >> 10) & 0x1F;
+    let man = (h & 0x3FF) as f32;
+    match exp {
+        0 => sign * man * 2f32.powi(-24),
+        0x1F => if man == 0.0 { sign * f32::INFINITY } else { f32::NAN },
+        e => sign * (1.0 + man / 1024.0) * 2f32.powi(e as i32 - 15),
+    }
+}
+
+fn decode_float_texture(data: &[u8], width: u32, layers: u32, slice_bytes: usize, texel_bytes: usize) -> Result<Vec<BakedCubemap>> {
+    if data.len() != slice_bytes * layers as usize {
+        return Err(Error::lighting("cubemap texture size does not match its header"));
+    }
+    let n = width as usize;
+    let channel = |o: usize| -> f32 {
+        if texel_bytes == 8 {
+            half_to_f32(u16::from_le_bytes([data[o], data[o + 1]]))
+        } else {
+            f32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]])
+        }
+    };
+    let step = texel_bytes / 4;
+    let mut maps = Vec::with_capacity(layers as usize / 6);
+    for cube in 0..layers as usize / 6 {
+        let mut faces = Vec::with_capacity(6);
+        for face in 0..6 {
+            let base = (cube * 6 + face) * slice_bytes;
+            let buf = (0..n * n)
+                .map(|t| {
+                    let o = base + t * texel_bytes;
+                    Vec3::new(channel(o), channel(o + step), channel(o + 2 * step)).max(Vec3::ZERO)
+                })
+                .collect();
+            faces.push(buf);
+        }
+        maps.push(BakedCubemap { position: Vec3::ZERO, ambient_scale: DEFAULT_AMBIENT_SCALE, faces, size: width });
+    }
+    Ok(maps)
+}
+
+/// The cubemaps of an array texture [`build_texture`] wrote, from each face's
+/// largest mip.
+pub fn decode_texture(dds: &[u8]) -> Result<Vec<BakedCubemap>> {
+    let u32_at = |o: usize| -> Result<u32> {
+        dds.get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .ok_or_else(|| Error::lighting("cubemap texture header is truncated"))
+    };
+    if dds.get(0..4) != Some(b"DDS ".as_slice()) || u32_at(84)? != 0x3031_5844 {
+        return Err(Error::lighting("not a DX10 cubemap texture"));
+    }
+    let format = u32_at(128)?;
+    // Cubemaps baked by other encoders use BC6H modes the block decoder does not read; texconv
+    // turns those into an RGBA16F or RGBA32F cube array, read here texel by texel.
+    let texel_bytes = match format {
+        DXGI_FORMAT_BC6H_UF16 => 0,
+        DXGI_FORMAT_R16G16B16A16_FLOAT => 8,
+        DXGI_FORMAT_R32G32B32A32_FLOAT => 16,
+        _ => return Err(Error::lighting(format!("cubemap texture format {format} is not BC6H_UF16, RGBA16F or RGBA32F"))),
+    };
+    let (height, width, mips, layers) = (u32_at(12)?, u32_at(16)?, u32_at(28)?.max(1), u32_at(140)?);
+    if width != height || width == 0 || width % 4 != 0 || width > MAX_DECODE_EDGE || layers == 0 || layers % 6 != 0 || layers > 6 * MAX_CUBEMAPS as u32 || mips > MAX_DECODE_MIPS {
+        return Err(Error::lighting(format!("cubemap texture {width}x{height} with {layers} slices and {mips} mips is not a cube array within the read bounds")));
+    }
+    let slice_bytes: usize = (0..mips).map(|l| {
+        let (w, h) = level_size(width, mips, l);
+        if texel_bytes == 0 { bc6h_level_bytes(w, h) } else { (w * h) as usize * texel_bytes }
+    }).sum();
+    if texel_bytes != 0 {
+        return decode_float_texture(&dds[DDS_HEADER_SIZE..], width, layers, slice_bytes, texel_bytes);
+    }
+    let data = &dds[DDS_HEADER_SIZE..];
+    if data.len() != slice_bytes * layers as usize {
+        return Err(Error::lighting("cubemap texture size does not match its header"));
+    }
+    let n = width as usize;
+    let mut maps = Vec::with_capacity(layers as usize / 6);
+    for cube in 0..layers as usize / 6 {
+        let mut faces = Vec::with_capacity(6);
+        for face in 0..6 {
+            let base = (cube * 6 + face) * slice_bytes;
+            let mut buf = vec![Vec3::ZERO; n * n];
+            for by in 0..n / 4 {
+                for bx in 0..n / 4 {
+                    let o = base + (by * (n / 4) + bx) * 16;
+                    let block: [u8; 16] = data[o..o + 16].try_into().expect("16-byte block");
+                    if block[0] & 0x1F != 0b00011 {
+                        return Err(Error::lighting("cubemap texture holds a BC6H block mode the decoder does not read"));
+                    }
+                    for (k, c) in decode_bc6h_block(&block).into_iter().enumerate() {
+                        buf[(by * 4 + k / 4) * n + bx * 4 + k % 4] = c;
+                    }
+                }
+            }
+            faces.push(buf);
+        }
+        maps.push(BakedCubemap { position: Vec3::ZERO, ambient_scale: DEFAULT_AMBIENT_SCALE, faces, size: width });
+    }
+    Ok(maps)
+}
+
 /// A DDS header with the DX10 extension, array size and all.
 pub fn dds_header(width: u32, height: u32, mips: u32, layers: u32) -> Vec<u8> {
     let mut out = vec![0u8; DDS_HEADER_SIZE];
@@ -561,5 +731,93 @@ mod downsample_tests {
         for x in 0..4 {
             assert_eq!(chain[1][0][x].x, 2.0 * x as f32 + 0.5, "column {x}");
         }
+    }
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    #[test]
+    fn auto_placement_never_exceeds_the_cap() {
+        let floors = |_: f32, _: f32| vec![0.0, 512.0, 1024.0, 1536.0];
+        let open = |_: Vec3| true;
+        let out = place_cubemaps(Vec3::splat(-60000.0), Vec3::splat(60000.0), 1024.0, &[], &open, &floors).unwrap();
+        assert!(!out.is_empty() && out.len() <= MAX_CUBEMAPS, "{}", out.len());
+    }
+
+    #[test]
+    fn too_many_placed_points_is_an_error() {
+        let pts: Vec<Vec3> = (0..MAX_CUBEMAPS + 1).map(|i| Vec3::new(i as f32, 0.0, 0.0)).collect();
+        let r = place_cubemaps(Vec3::ZERO, Vec3::splat(100.0), 1024.0, &pts, &|_| true, &|_, _| vec![]);
+        assert!(r.is_err());
+    }
+}
+
+#[cfg(test)]
+mod s30_tests {
+    use super::*;
+
+    fn gradient(size: u32) -> BakedCubemap {
+        let n = size as usize;
+        let faces = (0..6)
+            .map(|f| (0..n * n).map(|i| Vec3::new(0.2 + f as f32 * 0.1, (i % n) as f32 / n as f32, 0.5)).collect())
+            .collect();
+        BakedCubemap { position: Vec3::ZERO, ambient_scale: 1.0, faces, size }
+    }
+
+    #[test]
+    fn s30_cube_matches_the_retail_payload_shape() {
+        let c = build_s30_cube(&gradient(32)).unwrap();
+        assert_eq!((c.size, c.mips), (256, 9));
+        assert_eq!(c.payload.len(), 524_448);
+        assert!(c.mean_luminance > 0.0 && c.mean_luminance.is_finite());
+    }
+
+    #[test]
+    fn decode_texture_reads_back_what_build_texture_wrote() {
+        let src = gradient(32);
+        let tex = build_texture(&[src.clone(), src], "t").unwrap();
+        let maps = decode_texture(&tex.dds).unwrap();
+        assert_eq!(maps.len(), 2);
+        assert_eq!(maps[0].size, 32);
+        let chain = prefilter_chain(&maps[0], 1).unwrap();
+        let mean = |f: &[Vec3]| f.iter().map(|&c| luminance(c)).sum::<f32>() / f.len() as f32;
+        let (a, b) = (mean(&maps[0].faces[2]), mean(&chain[0][2]));
+        assert!((a - b).abs() < 0.05, "{a} vs {b}");
+    }
+
+    #[test]
+    fn an_rgba16f_cube_array_decodes_texel_by_texel() {
+        // one 4x4 cube, one mip: face f texel t = (f, t / 16, 0.5)
+        let mut dds = dds_header(4, 4, 1, 6);
+        dds[128..132].copy_from_slice(&DXGI_FORMAT_R16G16B16A16_FLOAT.to_le_bytes());
+        let half = |v: f32| -> u16 {
+            // exact for the small dyadic values used here
+            if v == 0.0 { return 0; }
+            let e = v.log2().floor() as i32;
+            (((e + 15) as u16) << 10) | (((v / 2f32.powi(e) - 1.0) * 1024.0).round() as u16)
+        };
+        for f in 0..6 {
+            for t in 0..16 {
+                for c in [f as f32, t as f32 / 16.0, 0.5, 1.0] {
+                    dds.extend_from_slice(&half(c).to_le_bytes());
+                }
+            }
+        }
+        let maps = decode_texture(&dds).unwrap();
+        assert_eq!(maps.len(), 1);
+        assert_eq!(maps[0].faces[3][8], Vec3::new(3.0, 0.5, 0.5));
+        assert_eq!(maps[0].faces[0][0], Vec3::new(0.0, 0.0, 0.5));
+    }
+
+    #[test]
+    fn a_cube_array_past_the_read_bounds_is_refused() {
+        let mut dds = dds_header(8192, 8192, 1, 6);
+        dds[128..132].copy_from_slice(&DXGI_FORMAT_R16G16B16A16_FLOAT.to_le_bytes());
+        assert!(decode_texture(&dds).is_err());
+        let mut dds = dds_header(4, 4, 1, 6 * (MAX_CUBEMAPS as u32 + 1));
+        dds[128..132].copy_from_slice(&DXGI_FORMAT_R16G16B16A16_FLOAT.to_le_bytes());
+        assert!(decode_texture(&dds).is_err());
     }
 }

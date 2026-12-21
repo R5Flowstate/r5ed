@@ -327,6 +327,22 @@ pub enum Cmd {
     },
     /// Prints a compiled map's world lights as the scene lights `relight` takes.
     RelightLights { map: PathBuf },
+    /// Restamps a compiled client map (.bsp + sidecars) for the S21 (v51) or
+    /// S30 (v52) client, in place or into --out.
+    Retarget {
+        map: PathBuf,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Writes the S30 per-cubemap data (cubemap_<i>.bin, BC6H mip-major at
+    /// 256) and cubemaps.json from a map's baked cubemap array texture.
+    S30Cubemaps {
+        texture: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Points every mesh and static prop of a map at its nearest cubemap, in place.
     RelightCubemaps { map: PathBuf },
     /// Prints the world meshes whose material names one of the given names.
@@ -415,6 +431,52 @@ fn add(project: &Path, name: &str, kind: ObjectKind, transform: Transform) -> Re
 
 fn at(origin: DVec3, angles: DVec3) -> Transform {
     Transform::from_source_angles(origin, angles)
+}
+
+fn s30_cubemaps(texture: &Path, out: &Path) -> Result<()> {
+    use rayon::prelude::*;
+    let dds = std::fs::read(texture).with_context(|| format!("reading {}", texture.display()))?;
+    let maps = rbake::cubemap::decode_texture(&dds).with_context(|| format!("decoding {}", texture.display()))?;
+    if maps.len() > rbake::cubemap::MAX_CUBEMAPS {
+        bail!("{} cubemaps; the S30 client takes at most {}", maps.len(), rbake::cubemap::MAX_CUBEMAPS);
+    }
+    let cubes = maps.par_iter().map(rbake::cubemap::build_s30_cube).collect::<rbake::Result<Vec<_>>>()?;
+    std::fs::create_dir_all(out)?;
+    let mut rows = Vec::with_capacity(cubes.len());
+    for (i, c) in cubes.iter().enumerate() {
+        let file = format!("cubemap_{i}.bin");
+        std::fs::write(out.join(&file), &c.payload)?;
+        rows.push(json!({ "index": i, "file": file, "size": c.size, "mips": c.mips, "bytes": c.payload.len(), "mean_luminance": c.mean_luminance }));
+    }
+    std::fs::write(out.join("cubemaps.json"), serde_json::to_string_pretty(&rows)?)?;
+    println!("{}", json!({ "cubemaps": cubes.len(), "out": out.display().to_string() }));
+    Ok(())
+}
+
+fn retarget(map: &Path, to: &str, out: Option<&Path>) -> Result<()> {
+    let target = rbsp::ClientTarget::parse(to).with_context(|| format!("--to {to}: expected s21 or s30"))?;
+    let mut bsp = rbsp::Bsp::read_path(map).with_context(|| format!("reading {}", map.display()))?;
+    let from = bsp.client_target();
+    bsp.retarget_client(target).with_context(|| format!("retargeting {}", map.display()))?;
+    let dest = match out {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)?;
+            let name = map.file_name().context("map path has no file name")?;
+            let stem = map.file_stem().and_then(|s| s.to_str()).context("map path has no stem")?;
+            for e in std::fs::read_dir(map.parent().unwrap_or(Path::new(".")))? {
+                let p = e?.path();
+                let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if n.starts_with(&format!("{stem}_")) && n.ends_with(".ent") {
+                    std::fs::copy(&p, dir.join(n))?;
+                }
+            }
+            dir.join(name)
+        }
+        None => map.to_path_buf(),
+    };
+    bsp.write_path(&dest).with_context(|| format!("writing {}", dest.display()))?;
+    println!("{}", json!({ "map": dest, "from": from, "to": target, "version": bsp.version() }));
+    Ok(())
 }
 
 fn print_ids(ids: &[Id]) {
@@ -786,6 +848,8 @@ pub fn run(cli: Cli) -> Result<()> {
         }
         Cmd::RelightCubemaps { map } => println!("{}", serde_json::to_string_pretty(&relight::assign_cubemaps(&map)?)?),
         Cmd::RelightLights { map } => println!("{}", serde_json::to_string_pretty(&relight::shipped_lights(&map)?)?),
+        Cmd::Retarget { map, to, out } => retarget(&map, &to, out.as_deref())?,
+        Cmd::S30Cubemaps { texture, out } => s30_cubemaps(&texture, &out)?,
         Cmd::Schema => println!("{}", serde_json::to_string_pretty(&schema::run()?)?),
         Cmd::List { project } => {
             let doc = open(&project)?;

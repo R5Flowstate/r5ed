@@ -20,6 +20,7 @@ rir = { workspace = true }
 # The command-line compiler bakes on every core; the page build of rcomp
 # leaves threads out.
 rbake = { workspace = true, default-features = false, features = ["parallel"] }
+rayon.workspace = true
 rpak = { workspace = true }
 rterrain = { workspace = true, features = ["parallel"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

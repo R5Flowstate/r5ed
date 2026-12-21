@@ -557,6 +557,10 @@ pub struct BakeSettings {
     /// Unlisted surfaces that cast shadows block all of it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shadow_transmission: std::collections::BTreeMap<String, f32>,
+    /// Bake the open sky into image 0 and steer image 1 by the lights, instead of
+    /// leaving the sky to image 1's vector.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sky_in_lightmap: bool,
 }
 
 impl Default for BakeSettings {
@@ -574,6 +578,7 @@ impl Default for BakeSettings {
             albedo: Default::default(),
             occluder_skip: Vec::new(),
             shadow_transmission: Default::default(),
+            sky_in_lightmap: false,
         }
     }
 }

@@ -7,6 +7,10 @@ use crate::{Error, Result};
 pub const IDENT: [u8; 4] = *b"rBSP";
 pub const LUMP_COUNT: usize = 128;
 pub const HEADER_SIZE: usize = 16 + LUMP_COUNT * 16;
+
+/// Lumps only the S30 client reads: 0x19..0x1B (a world volume the engine
+/// replaces with a default when absent) and 0x39..0x3B.
+pub const S30_ONLY_LUMPS: [u16; 6] = [0x19, 0x1A, 0x1B, 0x39, 0x3A, 0x3B];
 /// Every shipped Respawn map declares 127 here, one less than the table size.
 pub const DECLARED_LUMP_COUNT: u32 = 127;
 /// The five partition files a map may carry beside its `.bsp`.
@@ -147,6 +151,54 @@ impl Bsp {
     /// The version family this map's records use, if it is one we know.
     pub fn version_kind(&self) -> Option<crate::Version> {
         crate::Version::from_header(self.header.version)
+    }
+
+    /// The client engine this map is stamped for, if it is a client map.
+    pub fn client_target(&self) -> Option<crate::ClientTarget> {
+        match self.header.version {
+            51 => Some(crate::ClientTarget::S21),
+            52 => Some(crate::ClientTarget::S30),
+            _ => None,
+        }
+    }
+
+    /// Stamps a client map for another client engine: the header version and
+    /// the static prop block version. Records are shared, so nothing else moves.
+    /// Going to S21 is refused while the map carries S30-only data the S21
+    /// engine cannot read (lightmap type 11, the lumps it has no loader for).
+    pub fn retarget_client(&mut self, to: crate::ClientTarget) -> Result<()> {
+        if self.client_target().is_none() {
+            return Err(Error::Invalid {
+                id: 0,
+                msg: format!("v{} is not a client map; only v51/v52 retarget", self.header.version),
+            });
+        }
+        if to == crate::ClientTarget::S21 {
+            if let Some(id) = S30_ONLY_LUMPS.iter().copied().find(|&id| self.header.lumps[id as usize].length != 0) {
+                return Err(Error::Invalid { id, msg: "S30-only lump present; convert it before going to S21".into() });
+            }
+            if self.lump(crate::ids::LIGHTMAP_HEADERS).chunks_exact(8).any(|e| e[0] == 11) {
+                return Err(Error::Invalid {
+                    id: crate::ids::LIGHTMAP_HEADERS,
+                    msg: "type 11 lightmap pages; S21 reads types 1/9/10 only".into(),
+                });
+            }
+        }
+        let gl = self.lump(crate::ids::GAME_LUMP).to_vec();
+        if !gl.is_empty() {
+            let dir = crate::lumps::game_lump::directory(&gl)?;
+            let mut out = gl;
+            for (i, e) in dir.iter().enumerate() {
+                if e.is_sprp() {
+                    let at = crate::lumps::game_lump::HEADER_SIZE + i * crate::lumps::game_lump::DIRECTORY_ENTRY_SIZE + 6;
+                    out[at..at + 2].copy_from_slice(&to.sprp_version().to_le_bytes());
+                }
+            }
+            let declared = self.header.lumps[crate::ids::GAME_LUMP as usize].length;
+            self.set_lump_declared(crate::ids::GAME_LUMP, out, Some(declared));
+        }
+        self.header.version = to.header_version();
+        Ok(())
     }
 
     pub fn from_monolithic(b: &[u8]) -> Result<Self> {

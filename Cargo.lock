@@ -1341,6 +1341,7 @@ dependencies = [
  "image",
  "indexmap",
  "r5ed-host",
+ "rayon",
  "rbake",
  "rbsp",
  "rcomp",

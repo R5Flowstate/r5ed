@@ -298,11 +298,12 @@ fn pack_server_models(
         let miss = |why: &str| Missing { name: name.clone(), kind: "server model", why: why.to_string() };
         // A map's own earlier output is never a source.
         let rows: Vec<_> = install.server_model_rows(name).into_iter().filter(|(r, _)| r.pak != own).collect();
-        if rows.iter().any(|(r, _)| !r.pak.starts_with("mp_rr_")) {
+        if rows.iter().any(|(r, _)| !assets::is_map_pak(&r.pak)) {
             resident.push(name.clone());
             continue;
         }
-        let Some((row, pak)) = rows.first() else {
+        // retail map paks first: RSX cannot export from a pak r5ed built
+        let Some((row, pak)) = rows.iter().find(|(r, _)| r.pak.starts_with("mp_rr_")).or(rows.first()) else {
             missing.push(miss("no server pak in the install carries it"));
             continue;
         };
